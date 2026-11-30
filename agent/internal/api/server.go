@@ -106,6 +106,17 @@ func (a *App) auth(h http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
+// authHistory accepts both full and read-only "history" tokens (used by replication).
+func (a *App) authHistory(h http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if ok, _ := a.AuthScope(bearer(r)); !ok {
+			writeErr(w, http.StatusUnauthorized, "unauthorized")
+			return
+		}
+		h(w, r)
+	}
+}
+
 // Handler builds the HTTP routes.
 func (a *App) Handler() http.Handler {
 	mux := http.NewServeMux()
@@ -119,7 +130,8 @@ func (a *App) Handler() http.Handler {
 	mux.Handle("/v1/live", methods{"GET": a.auth(a.handleLive)})
 	mux.Handle("/v1/series", methods{"GET": a.auth(a.handleSeries)})
 	mux.Handle("/v1/summary", methods{"GET": a.auth(a.handleSummary)})
-	mux.Handle("/v1/incidents", methods{"GET": a.auth(a.handleIncidents)})
+	mux.Handle("/v1/incidents", methods{"GET": a.authHistory(a.handleIncidents)})
+	a.mountReplica(mux)
 	mux.Handle("/v1/system", methods{"GET": a.auth(a.handleSystem)})
 	mux.Handle("/v1/traceroute", methods{"POST": a.auth(a.handleTraceroute)})
 	mux.Handle("/v1/speedtest", methods{"POST": a.auth(a.handleSpeedtest)})
@@ -288,47 +300,52 @@ func splitIDs(s string) []string {
 	return out
 }
 
-func (a *App) handleSeries(w http.ResponseWriter, r *http.Request) {
-	ids := splitIDs(r.URL.Query().Get("target"))
-	if len(ids) == 0 {
-		writeErr(w, 400, "target is required")
-		return
-	}
-	if len(ids) > 50 {
-		writeErr(w, 400, "too many targets (max 50)")
-		return
-	}
-	now := a.now().Unix()
-	to, err := qInt(r, "to", now)
-	if err != nil {
-		writeErr(w, 400, err.Error())
-		return
-	}
-	from, err := qInt(r, "from", to-3600)
-	if err != nil {
-		writeErr(w, 400, err.Error())
-		return
-	}
-	points, err := qInt(r, "points", 300)
-	if err != nil {
-		writeErr(w, 400, err.Error())
-		return
-	}
-	if from >= to {
-		writeErr(w, 400, "from must be < to")
-		return
-	}
-	if points < 1 {
-		writeErr(w, 400, "points must be >= 1")
-		return
-	}
-	if points > 1500 {
-		points = 1500
-	}
-	series := a.Engine.Series(ids, from, to, int(points))
-	writeJSON(w, 200, map[string]any{"from": from, "to": to, "series": series})
+type seriesParams struct {
+	ids              []string
+	from, to, points int64
 }
 
+func (a *App) parseSeriesParams(r *http.Request) (seriesParams, error) {
+	var p seriesParams
+	p.ids = splitIDs(r.URL.Query().Get("target"))
+	if len(p.ids) == 0 {
+		return p, errors.New("target is required")
+	}
+	if len(p.ids) > 50 {
+		return p, errors.New("too many targets (max 50)")
+	}
+	now := a.now().Unix()
+	var err error
+	if p.to, err = qInt(r, "to", now); err != nil {
+		return p, err
+	}
+	if p.from, err = qInt(r, "from", p.to-3600); err != nil {
+		return p, err
+	}
+	if p.points, err = qInt(r, "points", 300); err != nil {
+		return p, err
+	}
+	if p.from >= p.to {
+		return p, errors.New("from must be < to")
+	}
+	if p.points < 1 {
+		return p, errors.New("points must be >= 1")
+	}
+	if p.points > 1500 {
+		p.points = 1500
+	}
+	return p, nil
+}
+
+func (a *App) handleSeries(w http.ResponseWriter, r *http.Request) {
+	p, err := a.parseSeriesParams(r)
+	if err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	series := a.Engine.Series(p.ids, p.from, p.to, int(p.points))
+	writeJSON(w, 200, map[string]any{"from": p.from, "to": p.to, "series": series})
+}
 func (a *App) handleSummary(w http.ResponseWriter, r *http.Request) {
 	ids := splitIDs(r.URL.Query().Get("target"))
 	writeJSON(w, 200, map[string]any{"summaries": a.Engine.Summary(ids)})

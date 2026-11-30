@@ -397,6 +397,8 @@ type ClientRecord struct {
 	TokenSHA256 string `json:"tokenSha256"`
 	CreatedAt   int64  `json:"createdAt"`
 	LastSeen    int64  `json:"lastSeen"`
+	// Scope "" / "full" = everything; "history" = read-only, may only fetch history for replication.
+	Scope string `json:"scope,omitempty"`
 }
 
 // File is the on-disk layout of config.json.

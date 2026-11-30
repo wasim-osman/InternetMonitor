@@ -1,6 +1,7 @@
 import { api, errText } from "../api";
 import { esc, fillSlots, icons, nodeIconChoices, patch, toast, type Handlers } from "../dom";
-import { duration, safeFileName, seriesCSV } from "../fmt";
+import { C, duration, safeFileName, seriesCSV } from "../fmt";
+import { replicaBannerText } from "../replication";
 import { model, type NodeState } from "../state";
 import { banner, incidentsList, rangeBar, rangeHandlers, stackFor, statusDot } from "./common";
 import { controlTab } from "./control";
@@ -51,7 +52,8 @@ export function nodeView(n: NodeState): View {
     </div>`);
     ban.innerHTML = n.unauthorized
       ? banner("This computer's pairing was revoked or the agent was reset. Re-pair from Add nodes (the wizard) to restore access.")
-      : n.reachable === false ? banner(`Agent unreachable at ${n.saved.host}:${n.saved.port} — showing last known data. ${n.lastError ?? ""}`) : "";
+      : n.reachable === false ? banner(`Agent unreachable at ${n.saved.host}:${n.saved.port} — showing ${n.replicaSource ? "replicated history" : "last known data"}. ${n.lastError ?? ""}`)
+        + (n.replicaSource ? banner(replicaBannerText(n.name, n.replicaSource.holderName, n.replicaSource.syncedAt), C.amber) : "") : "";
     sub.update();
   };
 

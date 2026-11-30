@@ -19,6 +19,7 @@ import (
 	"imonitord/internal/config"
 	"imonitord/internal/engine"
 	"imonitord/internal/probe"
+	"imonitord/internal/replica"
 	"imonitord/internal/speedtest"
 	"imonitord/internal/store"
 	"imonitord/internal/sysinfo"
@@ -67,12 +68,13 @@ type App struct {
 	file         config.File // config + clients (persisted together)
 	clientsDirty bool
 
-	Engine *engine.Engine
-	Store  *store.Store
-	IncLog *store.IncidentLog
-	Speed  *speedtest.Runner
-	TS     *sysinfo.TailscaleCache
-	Pair   *Pairing
+	Engine  *engine.Engine
+	Store   *store.Store
+	IncLog  *store.IncidentLog
+	Speed   *speedtest.Runner
+	TS      *sysinfo.TailscaleCache
+	Replica *replica.Manager
+	Pair    *Pairing
 
 	traceSem chan struct{}
 	cancel   context.CancelFunc
@@ -154,6 +156,7 @@ func NewApp(opts Options) (*App, error) {
 	if pr == nil {
 		pr = probe.NewProber()
 	}
+	a.Replica = replica.NewManager(opts.StateDir, id.NodeID, func() int { return a.Engine.Config().RetentionRollupDays })
 	a.Engine = engine.New(f.Config, pr, a.Store, a.IncLog)
 	a.Engine.PathHint = a.TS.PathHint
 	ctx, cancel := context.WithCancel(context.Background())
@@ -161,6 +164,7 @@ func NewApp(opts Options) (*App, error) {
 	if !opts.NoStart {
 		a.Engine.Start(ctx)
 		go a.background(ctx)
+		go a.Replica.Run(ctx)
 	}
 	return a, nil
 }
@@ -213,13 +217,27 @@ func (a *App) saveFile() error {
 func (a *App) Paired() bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return len(a.file.Clients) > 0
+	for _, c := range a.file.Clients {
+		if c.Scope != ScopeHistory {
+			return true
+		}
+	}
+	return false
 }
 
 // Authenticate checks a bearer token (sha256 + constant-time compare).
 func (a *App) Authenticate(token string) bool {
+	ok, scope := a.AuthScope(token)
+	return ok && scope != ScopeHistory
+}
+
+// Token scopes. A history token can only read data needed for replication.
+const ScopeHistory = "history"
+
+// AuthScope validates a bearer token and reports its scope ("" = full access).
+func (a *App) AuthScope(token string) (bool, string) {
 	if token == "" {
-		return false
+		return false, ""
 	}
 	h := []byte(HashToken(token))
 	a.mu.Lock()
@@ -231,18 +249,20 @@ func (a *App) Authenticate(token string) bool {
 		}
 	}
 	if match < 0 {
-		return false
+		return false, ""
 	}
 	now := a.now().Unix()
 	if now-a.file.Clients[match].LastSeen >= 60 {
 		a.file.Clients[match].LastSeen = now
 		a.clientsDirty = true
 	}
-	return true
+	return true, a.file.Clients[match].Scope
 }
 
 // AddClient creates a client and returns (id, token).
-func (a *App) AddClient(name string) (string, string, error) {
+func (a *App) AddClient(name string) (string, string, error) { return a.addClient(name, "") }
+
+func (a *App) addClient(name, scope string) (string, string, error) {
 	name = strings.TrimSpace(name)
 	if name == "" {
 		name = "Unnamed client"
@@ -254,7 +274,7 @@ func (a *App) AddClient(name string) (string, string, error) {
 	id := "c-" + randHex(6)
 	now := a.now().Unix()
 	a.mu.Lock()
-	a.file.Clients = append(a.file.Clients, config.ClientRecord{ID: id, Name: name, TokenSHA256: HashToken(tok), CreatedAt: now, LastSeen: now})
+	a.file.Clients = append(a.file.Clients, config.ClientRecord{ID: id, Name: name, TokenSHA256: HashToken(tok), CreatedAt: now, LastSeen: now, Scope: scope})
 	a.mu.Unlock()
 	if err := a.saveFile(); err != nil {
 		return "", "", err
@@ -267,6 +287,7 @@ type ClientView struct {
 	Name      string `json:"name"`
 	CreatedAt int64  `json:"createdAt"`
 	LastSeen  int64  `json:"lastSeen"`
+	Scope     string `json:"scope,omitempty"`
 }
 
 func (a *App) Clients() []ClientView {
@@ -274,7 +295,7 @@ func (a *App) Clients() []ClientView {
 	defer a.mu.Unlock()
 	out := make([]ClientView, 0, len(a.file.Clients))
 	for _, c := range a.file.Clients {
-		out = append(out, ClientView{ID: c.ID, Name: c.Name, CreatedAt: c.CreatedAt, LastSeen: c.LastSeen})
+		out = append(out, ClientView{ID: c.ID, Name: c.Name, CreatedAt: c.CreatedAt, LastSeen: c.LastSeen, Scope: c.Scope})
 	}
 	return out
 }

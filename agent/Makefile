@@ -1,5 +1,5 @@
 GO ?= $(shell command -v go 2>/dev/null || echo $(HOME)/.homebrew/bin/go)
-VERSION ?= 1.1.0
+VERSION ?= 1.2.0
 LDFLAGS := -s -w -X main.version=$(VERSION)
 PKG := ./cmd/imonitord
 BUILD := CGO_ENABLED=0 $(GO) build -trimpath -ldflags "$(LDFLAGS)"

@@ -267,6 +267,19 @@ struct SettingsView: View {
                     }.toggleStyle(.switch).font(.callout)
                 }
                 UpdatesPanel(up: model.updater)
+                Panel("Offline history") {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("Every node keeps a copy of the other nodes' history, and this Mac keeps its own copy of all of them. If a node goes dark, its graphs, SLA and incidents are still shown from a live node's copy, or from this Mac's copy when no node can serve them.")
+                            .font(.callout).foregroundStyle(Theme.dim).fixedSize(horizontal: false, vertical: true)
+                        HStack(spacing: 12) {
+                            Text(String(format: "%.1f MB on this Mac · %d node%@", Double(model.cacheBytes) / 1_048_576, model.nodes.count, model.nodes.count == 1 ? "" : "s"))
+                                .font(Theme.mono(11)).foregroundStyle(Theme.faint)
+                            Spacer()
+                            Button("SYNC NOW") { Task { await model.syncCaches(force: true) } }.buttonStyle(.industrial)
+                            Button("CLEAR") { model.clearCache() }.buttonStyle(.industrial)
+                        }
+                    }
+                }
                 Panel("About") {
                     VStack(alignment: .leading, spacing: 10) {
                         HStack(spacing: 14) {

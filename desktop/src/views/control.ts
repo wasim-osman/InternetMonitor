@@ -94,9 +94,27 @@ export function controlTab(n: NodeState): SubView {
     </div>`);
   };
 
+  const replicationPanel = () => {
+    const peers = n.peers;
+    if (peers == null) return panel("Replication", `<span class="faint small">${peers === null ? "Not available (agent older than 1.2.0)." : "Loading…"}</span>`);
+    const rows = peers.map((p) => `<div class="row gap8 small"><span class="w200 ell">${esc(p.name)}</span>
+        <span class="mono10 faint">${p.lastOkAt ? "OK " + relTime(p.lastOkAt) : "never synced"}</span>
+        <span class="mono10 faint">${((p.bytes ?? 0) / 1048576).toFixed(1)} MB</span>
+        ${p.lastError ? `<span class="mono10 ell grow" style="color:${C.red}" title="${esc(p.lastError)}">${esc(p.lastError)}</span>` : `<span class="grow"></span>`}</div>`).join("");
+    return panel("Replication", `<div class="col gap6">${rows || `<span class="faint small">This node holds no copies of other nodes yet.</span>`}</div>`,
+      `<button class="btn" data-act="sync-peers">SYNC NOW</button>`);
+  };
+
   const render = () => {
     rendered = true;
-    patch(el, `<div class="pad col gap16">${editor()}${clientsPanel()}${servicePanel()}</div>`);
+    patch(el, `<div class="pad col gap16">${editor()}${clientsPanel()}<div class="replslot">${replicationPanel()}</div>${servicePanel()}</div>`);
+  };
+
+  let replSig = "";
+  const refreshRepl = () => {
+    const slot = el.querySelector<HTMLElement>(".replslot");
+    const sig = JSON.stringify(n.peers);
+    if (slot && sig !== replSig) { replSig = sig; slot.innerHTML = replicationPanel(); }
   };
 
   const refreshSave = () => {
@@ -108,6 +126,7 @@ export function controlTab(n: NodeState): SubView {
     // Only re-render on first load; polling must never clobber an in-progress edit.
     if (!cfg && n.config) { cfg = structuredClone(n.config); render(); return; }
     if (!rendered) { render(); loadClients(); }
+    refreshRepl();
     const r = el.querySelector<HTMLButtonElement>('[data-act="uninstall"]');
     if (r) r.disabled = model.removing.has(n.id);
   };
@@ -127,6 +146,10 @@ export function controlTab(n: NodeState): SubView {
       setTimeout(() => { msg = ""; render(); }, 3000);
     },
     "edit-targets": () => { model.wizard = { open: true, editing: true }; model.changed(); },
+    "sync-peers": async () => {
+      try { await n.agent.syncPeers(); toast("Sync started"); setTimeout(async () => { try { n.peers = await n.agent.peers(); } catch { /* ignore */ } refreshRepl(); }, 3000); }
+      catch (e) { toast(errText(e)); }
+    },
     "pair-code": async () => { try { code = await n.agent.newPairCode(); } catch (e) { toast(errText(e)); } render(); },
     revoke: async (e) => {
       if (!(await confirmDialog({ title: `Revoke ${e.dataset.name}?`, message: "That controller will lose access to this agent. This cannot be undone.", confirm: "REVOKE", danger: true }))) return;

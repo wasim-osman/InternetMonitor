@@ -61,6 +61,15 @@ cd desktop && npm ci && npx tauri build   # Windows/Linux app (Tauri 2)
 Repository layout: `agent/` (Go), `app/` (SwiftUI macOS app), `desktop/` (Tauri app), `docs/API.md` (agent HTTP API),
 `scripts/` (agent install scripts), `assets/` (icon).
 
+## History survives a dead node
+
+Every agent keeps a read-only copy of every other node's history (1-minute rollups and incidents, about 1.2 MB per day per node,
+about 70 MB for the full 60 days), pulled incrementally every 5 minutes over a read-only token the app sets up automatically. When a
+node goes dark, the app picks the live node with the freshest copy and keeps showing that node's graphs, SLA and incidents, with a banner
+such as "Showing Dhaka history from Toronto's copy · synced 3 min ago". The Mac app also keeps its own copy of every node
+(Settings → Offline history), so history stays readable even when no node can serve it. A copy follows the "Keep rollups (days)" setting.
+What a powered-off node never measured cannot be recovered, but the other nodes' checks of it still show the outage.
+
 ## Services
 
 Pick services on the **Services** page, then choose where to measure them from: any of your nodes (the node keeps the history

@@ -104,6 +104,41 @@ export interface SeriesResponse {
   from: number;
   to: number;
   series: Series[];
+  replica?: ReplicaMeta | null;
+}
+
+/** Present on series/summary answered from a held copy (agent 1.2.0+). */
+export interface ReplicaMeta {
+  nodeId: string;
+  nodeName?: string | null;
+  syncedAt: number;
+  dataThrough: number;
+}
+
+/** GET /v1/replicas entry: a copy of another node's history held by this node. */
+export interface ReplicaInfo {
+  nodeId: string;
+  name: string;
+  syncedAt: number;
+  dataThrough: number;
+  bytes?: number | null;
+  version?: string | null;
+  targets?: Target[] | null;
+}
+
+/** GET /v1/peers entry: a node this node pulls history from. */
+export interface PeerInfo {
+  nodeId: string;
+  name: string;
+  host: string;
+  port: number;
+  addedAt?: number | null;
+  lastTryAt?: number | null;
+  lastOkAt?: number | null;
+  lastError?: string | null;
+  dataThrough?: number | null;
+  bytes?: number | null;
+  version?: string | null;
 }
 
 export interface SummaryWindow {
@@ -121,6 +156,7 @@ export interface SummaryWindow {
 
 export interface SummaryResponse {
   summaries: { target: string; windows: SummaryWindow[] }[];
+  replica?: ReplicaMeta | null;
 }
 
 export interface Incident {

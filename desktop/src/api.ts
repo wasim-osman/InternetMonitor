@@ -3,7 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type { Official } from "./services";
 import type {
-  AgentConfig, AppInfo, Candidate, ClientInfo, Identity, Incident, LiveResponse, PairCode, PairResponse,
+  AgentConfig, AppInfo, Candidate, ClientInfo, Identity, Incident, LiveResponse, PairCode, PeerInfo, ReplicaInfo, PairResponse,
   RemoveResult, SavedNode, SeriesResponse, Settings, SpeedResult, SummaryResponse, SystemInfo, TraceResult, UpdateInfo,
 } from "./types";
 
@@ -53,6 +53,22 @@ export class Agent {
   incidents(since?: number, limit = 200) {
     return this.req<Incident[]>("GET", `/v1/incidents?limit=${limit}` + (since ? `&since=${since}` : ""));
   }
+  // Replication (agent 1.2.0+; older agents answer 404/401).
+  replicas() { return this.req<ReplicaInfo[]>("GET", "/v1/replicas"); }
+  replicaSeries(nodeId: string, targets: string[], from: number, to: number, points: number) {
+    return this.req<SeriesResponse>("GET", `/v1/replicas/${encodeURIComponent(nodeId)}/series?target=${encodeURIComponent(targets.join(","))}&from=${from}&to=${to}&points=${points}`, undefined, 15000);
+  }
+  replicaSummary(nodeId: string) { return this.req<SummaryResponse>("GET", `/v1/replicas/${encodeURIComponent(nodeId)}/summary`, undefined, 15000); }
+  replicaIncidents(nodeId: string, since?: number, limit = 200) {
+    return this.req<Incident[]>("GET", `/v1/replicas/${encodeURIComponent(nodeId)}/incidents?limit=${limit}` + (since ? `&since=${since}` : ""));
+  }
+  peers() { return this.req<PeerInfo[]>("GET", "/v1/peers"); }
+  putPeer(nodeId: string, p: { name: string; host: string; port: number; token: string }) {
+    return this.req<PeerInfo[]>("PUT", `/v1/peers/${encodeURIComponent(nodeId)}`, p, 20000);
+  }
+  deletePeer(nodeId: string) { return this.req<unknown>("DELETE", `/v1/peers/${encodeURIComponent(nodeId)}?purge=true`); }
+  syncPeers() { return this.req<unknown>("POST", "/v1/peers/sync"); }
+  replicaToken(holderName: string) { return this.req<{ token: string; nodeId: string; clientId: string }>("POST", "/v1/replica/token", { name: holderName }); }
   system() { return this.req<SystemInfo>("GET", "/v1/system", undefined, 8000); }
   traceroute(host: string, maxHops = 20) { return this.req<TraceResult>("POST", "/v1/traceroute", { host, maxHops }, 45000); }
   speedtest() { return this.req<SpeedResult>("POST", "/v1/speedtest", undefined, 90000); }

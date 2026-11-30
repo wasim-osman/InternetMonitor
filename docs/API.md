@@ -118,6 +118,49 @@ Everything optional must degrade gracefully (agent must also run on macOS for de
 
 ### GET /metrics — auth (unless `metricsPublic`) Prometheus text: `imonitor_rtt_ms{target,name,kind}`, `imonitor_loss_pct`, `imonitor_up` (1/0), `imonitor_incidents_open`.
 
+## Replication (agent 1.2.0+)
+
+Every agent keeps a read-only copy of every peer's history (1-minute rollups + incidents, **not** raw samples), so a node's
+history stays readable when that node is down or unreachable. Rollup files are append-only, so a sync is an offset-based tail
+fetch: about 1.2 MB/day per peer for 8 targets (gzip when `Accept-Encoding: gzip`). Copies follow the local
+`retentionRollupDays` (default 60 days, about 70 MB per peer); a copy is refused beyond 512 MB.
+
+**Token scope.** `ClientRecord.scope` is `""`/`"full"` or `"history"`. A history token may call only `GET /v1/replica/manifest`,
+`GET /v1/replica/file` and `GET /v1/incidents`; everything else answers 401. `GET /v1/clients` shows `scope` (additive field).
+
+### Origin side (own history; full or history token)
+* `GET /v1/replica/manifest` → `{"service":"internetmonitor-agent","nodeId","nodeName","version","now","retentionRollupDays","targets":[Target],"files":[{"name":"rollup-20261130.jsonl","size":123,"head":"<sha256 of first 1024 bytes, only when size>=1024>"}],"dataThrough":<unix of newest rollup minute>}`
+* `GET /v1/replica/file?name=rollup-YYYYMMDD.jsonl&offset=N` → raw bytes of **complete lines** from `offset` (max 1 MiB per call).
+  Headers `X-Replica-Size` (file size) and `X-Replica-Next` (offset after the returned bytes). Repeat with `offset=X-Replica-Next` until
+  `Next >= Size` or no progress. 400 bad name/offset, 404 missing, 409 offset beyond end. If the local file is larger than `size`, or its
+  first-1024-byte hash differs from `head`, the peer reset/rewrote it: delete the local copy and refetch from 0.
+* `GET /v1/incidents?since=0&limit=10000` → whole incident list (replaced atomically on each sync).
+* `POST /v1/replica/token` — **full token**. Body `{"name":"holder"}` → `{"token":"<64 hex>","nodeId":"..","clientId":".."}`: a new read-only history token.
+
+### Peers (what this node pulls from; full token)
+* `GET /v1/peers` → `[{"nodeId","name","host","port","addedAt","lastTryAt","lastOkAt","lastError","dataThrough","bytes","version"}]` (never the token).
+* `PUT /v1/peers/{nodeId}` body `{"name","host","port","token"}` — add/update (persisted in `peers.json`, 0600) and sync now. Host should be the
+  peer's Tailscale/LAN address reachable *from this node*. A node cannot replicate itself; max 16 peers. Returns the peer list.
+* `DELETE /v1/peers/{nodeId}?purge=true` (default purge) — stop and delete the copy. 204.
+* `POST /v1/peers/sync` — sync all peers now (202).
+Sync runs every 5 minutes, and 20 s after start.
+
+### Copies held here (full token)
+* `GET /v1/replicas` → `[{"nodeId","name","syncedAt","dataThrough","bytes","version","targets":[Target]}]`.
+* `GET /v1/replicas/{nodeId}/series|summary|incidents` — same query parameters and response shapes as `/v1/series|summary|incidents`,
+  rollup-sourced (never `raw`); `series` and `summary` add `"replica":{"nodeId","nodeName","syncedAt","dataThrough"}`. 404 if no copy is held.
+* `GET /v1/replicas/{nodeId}/manifest` and `/file` — same as the origin endpoints but for the copy (lets a client mirror a node's history from a holder).
+
+### Client behaviour (both desktop apps)
+1. While a node is reachable, pair it with every other reachable node: `POST /v1/replica/token` on the origin, then `PUT /v1/peers/{originId}`
+   on the holder (host = the origin's address as seen from the holder, preferring Tailscale). Re-do it when a peer reports `lastError` containing `401`.
+2. Poll `GET /v1/replicas` on live nodes (about once a minute).
+3. When a node is unreachable, read its history from the live holder with the newest `syncedAt` (then newest `dataThrough`) and show
+   "Showing <node> history from <holder>'s copy · synced <age> ago".
+4. The Mac app also mirrors every node's rollups and incidents into a local cache (same file format) from the origin while live, else from a holder,
+   and falls back to that cache when no node can serve the history. (The Windows/Linux app does not keep a local cache yet; it uses the nodes' copies.)
+5. Removing a node: `DELETE /v1/peers/{nodeId}` on the others.
+
 ## Lifecycle
 * `POST /v1/restart` — auth; replies 202 then restarts the agent. Linux/macOS: exits 0 and the service manager restarts it
   (systemd `Restart=always`, launchd `KeepAlive`). Windows service / scheduled task: re-initialises in-process (`--self-restart`).

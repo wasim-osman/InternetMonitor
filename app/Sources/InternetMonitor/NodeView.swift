@@ -17,7 +17,15 @@ struct NodeView: View {
             if node.unauthorized {
                 Banner(text: "This Mac's pairing was revoked or the agent was reset. Re-pair from Control → Re-pair.", color: Theme.red)
             } else if node.reachable == false {
-                Banner(text: "Agent unreachable at \(node.saved.host):\(node.saved.port) — showing last known data. \(node.lastError ?? "")", color: Theme.red)
+                Banner(text: "Agent unreachable at \(node.saved.host):\(node.saved.port). \(node.lastError ?? "")", color: Theme.red)
+                switch node.historySource {
+                case .replica(let holder, let at):
+                    Banner(text: "Showing \(node.name) history from \(holder)'s copy · synced \(humanAge(Date().timeIntervalSince(at))) ago", color: Theme.amber)
+                case .cache(let at):
+                    Banner(text: "Showing \(node.name) history from this Mac's offline cache · synced \(humanAge(Date().timeIntervalSince(at))) ago", color: Theme.amber)
+                case .node:
+                    Banner(text: "No copy of this node's history is available yet — showing last known data.", color: Theme.amber)
+                }
             }
             switch tab {
             case .latency: LatencyTab(node: node)

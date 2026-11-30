@@ -230,6 +230,6 @@ public struct PairCode: Codable, Sendable { public var code: String; public var 
 public enum AppInfo {
     public static let author = "Wasim Osman"
     /// Agent version bundled with this app build; nodes running an older one are offered an upgrade.
-    public static let bundledAgentVersion = "1.1.0"
+    public static let bundledAgentVersion = "1.2.0"
     public static let githubURL = "https://github.com/wasim-osman/InternetMonitor"
 }

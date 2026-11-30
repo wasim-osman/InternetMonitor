@@ -1,9 +1,10 @@
 // App model: saved nodes, polling, notifications, tray status. Mirrors AppModel.swift.
 import { Agent, AgentError, api, errText } from "./api";
 import { ms, worstOf } from "./fmt";
+import { chooseHolder, originAddress, planPairs, type HolderChoice, type PlanNode } from "./replication";
 import { effectiveState } from "./services";
 import type {
-  AgentConfig, AppInfo, Identity, Incident, LinkState, LiveTarget, SavedNode, Series, Settings, SpeedResult, SummaryWindow,
+  AgentConfig, AppInfo, Identity, Incident, LinkState, LiveTarget, SavedNode, Series, Settings, PeerInfo, ReplicaInfo, SpeedResult, SummaryWindow,
   SystemInfo, Target, UpdateInfo,
 } from "./types";
 
@@ -37,6 +38,13 @@ export class NodeState {
   speed: SpeedResult[] = [];
   rssi: [number, number][] = [];
   failures = 0;
+  /** Replication: peers this node pulls from / copies it holds (null = agent without the feature, undefined = not polled yet). */
+  peers?: PeerInfo[] | null;
+  replicas?: ReplicaInfo[] | null;
+  /** Set while this node's history is served from another node's copy. */
+  replicaSource?: { holderName: string; syncedAt: number; dataThrough: number };
+  private replicaTargets: Target[] = [];
+  setReplicaTargets(t: Target[]) { this.replicaTargets = t; }
   constructor(public saved: SavedNode) {}
   get id() { return this.saved.nodeId; }
   get agent() { return new Agent({ host: this.saved.host, port: this.saved.port, token: this.saved.token }); }
@@ -45,7 +53,7 @@ export class NodeState {
     if (this.identity) return this.identity.nodeName || this.identity.hostname || this.identity.nodeId;
     return this.saved.name;
   }
-  get targets(): Target[] { return (this.config?.targets ?? []).filter((t) => t.enabled); }
+  get targets(): Target[] { return (this.config?.targets ?? this.replicaTargets).filter((t) => t.enabled); }
   get worst(): LinkState {
     if (this.reachable === false) return "down";
     return worstOf(Object.values(this.live).map((l) => l.state));
@@ -80,6 +88,9 @@ class Model {
   private lastSeriesFetch = new Map<string, number>();
   private seriesBusy = new Set<string>();
   private lastTray = "";
+  private lastRepl = 0;
+  private lastPair = 0;
+  private pairing = false;
   private started = false;
 
   subscribe(l: Listener) { this.listeners.add(l); return () => this.listeners.delete(l); }
@@ -141,11 +152,14 @@ class Model {
     if (ex) { ex.saved = s; ex.unauthorized = false; } else { this.nodes.push(new NodeState(s)); this.expanded.add(s.nodeId); lsSet("overviewExpanded", [...this.expanded]); }
     this.persist().catch(console.error);
     const n = this.node(s.nodeId)!;
+    this.lastRepl = 0; this.lastPair = 0;
     this.slowOne(n, 0).then(() => this.liveOne(n)).then(() => this.fetchSeries(n, true));
     this.changed();
   }
 
   remove(n: NodeState) {
+    // Best effort: drop the copy of this node on every other reachable node.
+    for (const o of this.nodes) if (o.id !== n.id && o.reachable === true && !o.unauthorized) o.agent.deletePeer(n.id).catch(() => {});
     this.nodes = this.nodes.filter((x) => x.id !== n.id);
     this.persist().catch(console.error);
     if (this.route.kind === "node" && this.route.id === n.id) this.route = { kind: "overview" };
@@ -187,6 +201,7 @@ class Model {
       else if (n.failures >= 3) {
         if (n.reachable !== false) this.notify(`${n.name} unreachable`, `Cannot reach the agent: ${e instanceof AgentError ? e.message : n.lastError}`);
         n.reachable = false;
+        this.fetchSeries(n, true); // switch to a replica copy right away
       }
     }
   }
@@ -230,6 +245,7 @@ class Model {
   async pollSlow(tick: number) {
     await Promise.all(this.nodes.map((n) => this.slowOne(n, tick)));
     this.refreshSeries(false);
+    if (Date.now() - this.lastRepl >= 60000) { this.lastRepl = Date.now(); this.pollReplication().catch(() => {}); }
     this.changed();
   }
 
@@ -248,7 +264,12 @@ class Model {
       } catch { /* unreachable / unauthorized handled by live loop */ }
     }
     if (tick % 3 === 0) {
-      try { n.incidents = await a.incidents(Math.floor(Date.now() / 1000) - 30 * 86400); } catch { /* ignore */ }
+      const since = Math.floor(Date.now() / 1000) - 30 * 86400;
+      try { n.incidents = await a.incidents(since); }
+      catch {
+        const h = n.reachable === false ? this.holderFor(n) : null;
+        if (h) { try { n.incidents = await h.agent.replicaIncidents(n.id, since); } catch { /* ignore */ } }
+      }
       try {
         n.system = await a.system();
         const r = n.system?.wifi?.rssiDbm;
@@ -261,7 +282,18 @@ class Model {
         const m: Record<string, SummaryWindow[]> = {};
         for (const x of s.summaries ?? []) m[x.target] = x.windows;
         n.summaries = m;
-      } catch { /* ignore */ }
+      } catch {
+        const h = n.reachable === false ? this.holderFor(n) : null;
+        if (h) {
+          try {
+            const s = await h.agent.replicaSummary(n.id);
+            const m: Record<string, SummaryWindow[]> = {};
+            for (const x of s.summaries ?? []) m[x.target] = x.windows;
+            n.summaries = m;
+            this.noteReplica(n, h);
+          } catch { /* ignore */ }
+        }
+      }
     }
   }
 
@@ -282,13 +314,17 @@ class Model {
   }
 
   fetchSeries(n: NodeState, force = false) {
+    // A node that is down at startup never loaded its config: learn its targets from a live copy first.
+    if (n.reachable === false && !n.config) this.holderFor(n);
     const ids = n.targets.map((t) => t.id);
     if (!ids.length || (this.seriesBusy.has(n.id) && !force)) return;
     let from: number, to: number;
     if (this.zoom) { [from, to] = this.zoom.map(Math.floor) as [number, number]; }
     else { to = Math.floor(Date.now() / 1000); from = to - this.rangeDef.sec; }
     this.seriesBusy.add(n.id); this.lastSeriesFetch.set(n.id, Date.now() / 1000);
-    n.agent.series(ids, from, to, 500)
+    const h = n.reachable === false ? this.holderFor(n) : null;
+    (h ? h.agent.replicaSeries(n.id, ids, from, to, 500) : n.agent.series(ids, from, to, 500))
+      .then((r) => { if (h) this.noteReplica(n, h, r.replica?.syncedAt, r.replica?.dataThrough); else n.replicaSource = undefined; return r; })
       .then((r) => {
         const m: Record<string, Series> = {};
         for (const s of r.series ?? []) m[s.target] = s;
@@ -297,6 +333,60 @@ class Model {
       })
       .catch(() => {})
       .finally(() => this.seriesBusy.delete(n.id));
+  }
+
+  /** Best live node holding a copy of `n`'s history, when `n` itself is unreachable. */
+  holderFor(n: NodeState): (HolderChoice & { node: NodeState; agent: Agent }) | null {
+    const c = chooseHolder(n.id, this.nodes.map((x) => ({ nodeId: x.id, reachable: x.reachable === true && !x.unauthorized, replicas: x.replicas })));
+    const node = c && this.nodes.find((x) => x.id === c.holderId);
+    if (!c || !node) return null;
+    if (!n.config && c.replica.targets?.length) n.setReplicaTargets(c.replica.targets);
+    return { ...c, node, agent: node.agent };
+  }
+
+  private noteReplica(n: NodeState, h: HolderChoice & { node: NodeState }, syncedAt?: number, dataThrough?: number) {
+    n.replicaSource = { holderName: h.node.name, syncedAt: syncedAt ?? h.replica.syncedAt, dataThrough: dataThrough ?? h.replica.dataThrough };
+  }
+
+  /** Poll /v1/replicas + /v1/peers on every live node, then (rarely) auto-pair. Never throws. */
+  async pollReplication() {
+    await Promise.all(this.nodes.filter((n) => n.reachable === true && !n.unauthorized).map(async (n) => {
+      const get = async <T,>(f: () => Promise<T>): Promise<T | null | undefined> => {
+        try { return await f(); } catch (e) { return e instanceof AgentError && (e.status === 404 || e.status === 401) ? null : undefined; }
+      };
+      const r = await get(() => n.agent.replicas());
+      if (r !== undefined) n.replicas = r;
+      const p = await get(() => n.agent.peers());
+      if (p !== undefined) n.peers = p;
+    }));
+    this.changed();
+    await this.autoPair();
+  }
+
+  /** Pair every reachable node with every other (token on the origin, peer entry on the holder). Idempotent. */
+  async autoPair() {
+    if (this.pairing || Date.now() - this.lastPair < 5 * 60000) return;
+    const live = this.nodes.filter((n) => n.reachable === true && !n.unauthorized);
+    if (live.length < 2 || live.some((n) => n.peers === undefined)) return;
+    const plan = (): PlanNode[] => live.map((n) => ({
+      nodeId: n.id, name: n.name, host: n.saved.host, port: n.saved.port, token: n.saved.token, peers: n.peers ?? null,
+      addrs: [n.system?.tailscale?.selfIp, ...(n.system?.interfaces ?? []).flatMap((i) => i.addrs ?? [])].filter((x): x is string => !!x),
+    }));
+    const steps = planPairs(plan());
+    if (!steps.length) return;
+    this.pairing = true; this.lastPair = Date.now();
+    try {
+      for (const { holder, origin } of steps) {
+        const h = this.node(holder.nodeId), o = this.node(origin.nodeId);
+        if (!h || !o) continue;
+        try {
+          const t = await o.agent.replicaToken(h.name);
+          h.peers = await h.agent.putPeer(o.id, { name: o.name, host: originAddress(origin), port: origin.port, token: t.token });
+        } catch (e) { console.warn(`replication pairing ${h.name} <- ${o.name} failed:`, errText(e)); }
+      }
+    } catch (e) { console.warn("replication pairing failed:", errText(e)); }
+    finally { this.pairing = false; }
+    this.changed();
   }
 
   async updateConfig(n: NodeState, edit: (c: AgentConfig) => AgentConfig | void): Promise<string | null> {

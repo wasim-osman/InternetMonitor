@@ -10,6 +10,12 @@ enum TimeRange: String, CaseIterable, Identifiable {
     var refreshSec: TimeInterval { switch self { case .m5: 4; case .h1: 8; case .h6: 30; case .h24: 60; case .d7: 180; case .d30, .d60: 300 } }
 }
 
+enum HistorySource: Equatable {
+    case node
+    case replica(holder: String, syncedAt: Date)
+    case cache(syncedAt: Date)
+}
+
 enum Route: Hashable { case overview, node(String), incidents, services, settings }
 
 @MainActor
@@ -27,11 +33,19 @@ final class NodeState: ObservableObject, Identifiable {
     @Published var summaries: [String: [SummaryWindow]] = [:]
     @Published var speed: [SpeedResult] = []
     @Published var rssi: [(Date, Int)] = []
+    /// This node's /v1/peers (who it copies history from); nil = unknown or an agent without replication.
+    @Published var peers: [PeerStatus]?
+    /// Copies of other nodes' history that this node holds.
+    @Published var replicas: [ReplicaInfo] = []
+    /// Where the history on screen came from (the node itself, a live node's copy, or this Mac's cache).
+    @Published var historySource: HistorySource = .node
+    /// Targets known only from a copy/cache (when this node's config was never loaded because it is down).
+    @Published var fallbackTargets: [Target] = []
     var failures = 0
     var id: String { saved.nodeId }
     var client: AgentClient { AgentClient(host: saved.host, port: saved.port, token: saved.token) }
     var name: String { config?.nodeName.isEmpty == false ? config!.nodeName : (identity?.displayName ?? saved.name) }
-    var targets: [Target] { (config?.targets ?? []).filter(\.enabled) }
+    var targets: [Target] { (config?.targets ?? fallbackTargets).filter(\.enabled) }
     var worst: LinkState {
         if reachable == false { return .down }
         return live.values.map(\.state).max() ?? .unknown
@@ -57,6 +71,12 @@ final class AppModel: ObservableObject {
     static let historyDays = 60
 
     let store = NodeStore()
+    let cache = HistoryCache(root: HistoryCache.defaultRoot())
+    @Published var cacheBytes = 0
+    private var lastCacheSync: [String: Date] = [:]
+    private var cacheBusy = false
+    private var lastPairAttempt: [String: Date] = [:]   // "holder<-origin" → last try
+    private var pairBusy = false
     let updater = Updater()
     lazy var services = ServicesModel(app: self)
     private var liveTask: Task<Void, Never>?
@@ -89,6 +109,7 @@ final class AppModel: ObservableObject {
         requestNotificationPermission()
         updater.start()
         services.start()
+        Task { await refreshCacheBytes() }
         liveTask = Task { [weak self] in
             while !Task.isCancelled {
                 guard let self else { return }
@@ -116,6 +137,8 @@ final class AppModel: ObservableObject {
         Task { await pollSlow(tick: 0); await pollLive() }
     }
     func remove(_ n: NodeState) {
+        let others = nodes.filter { $0.id != n.id && $0.reachable == true }
+        Task { for o in others { try? await o.client.deletePeer(nodeId: n.id) }; await cache.remove(n.id); await refreshCacheBytes() }
         nodes.removeAll { $0.id == n.id }; persist()
         if case .node(let id) = route, id == n.id { route = .overview }
     }
@@ -136,7 +159,7 @@ final class AppModel: ObservableObject {
         do {
             let r = try await client.live()
             n.failures = 0
-            if n.reachable != true { n.reachable = true; n.lastError = nil; n.unauthorized = false; notify("\(n.name) reachable", "Agent is back online.", id: "reach-\(n.id)") }
+            if n.reachable != true { n.reachable = true; n.lastError = nil; n.unauthorized = false; notify("\(n.name) reachable", "Agent is back online.", id: "reach-\(n.id)"); reachabilityChanged() }
             var m: [String: LiveTarget] = [:]
             for t in r.targets { m[t.id] = t }
             n.live = m
@@ -148,8 +171,16 @@ final class AppModel: ObservableObject {
             else if n.failures >= 3 {
                 if n.reachable != false { notify("\(n.name) unreachable", "Cannot reach the agent: \(e.message)", id: "reach-\(n.id)") }
                 n.reachable = false
+                reachabilityChanged()
             }
         } catch { n.failures += 1 }
+    }
+
+    /// A node went down or came back: whoever serves anyone's history may have changed, so refetch now instead of waiting
+    /// for the (up to 5 minute) refresh timer of long ranges. Nodes that are up reload their own data and drop the banner.
+    private func reachabilityChanged() {
+        for n in visibleNodes { fetchSeries(n) }
+        for n in nodes where n.reachable == false { Task { await loadOfflineSummaryAndIncidents(n) } }
     }
 
     private func evaluate(_ n: NodeState, _ m: [String: LiveTarget]) {
@@ -175,6 +206,8 @@ final class AppModel: ObservableObject {
             }
         }
         refreshSeries(force: false)
+        if tick % 12 == 2 { await ensureReplication() }
+        if tick % 6 == 3 { await syncCaches() }
     }
 
     private func slowOne(_ n: NodeState, tick: Int) async {
@@ -197,6 +230,102 @@ final class AppModel: ObservableObject {
             var m: [String: [SummaryWindow]] = [:]
             for x in s.summaries { m[x.target] = x.windows }
             n.summaries = m
+        }
+        // Replication state (once a minute). 404/401 = agent without replication: feature stays off for that node.
+        if tick % 12 == 0 && n.reachable == true {
+            do { n.peers = try await c.peers() } catch let e as AgentError where e.status == 404 || e.status == 401 { n.peers = nil } catch {}
+            do { n.replicas = try await c.replicas() } catch let e as AgentError where e.status == 404 || e.status == 401 { n.replicas = [] } catch {}
+        }
+        // A dead node: summary + incidents from a live copy or this Mac's cache.
+        if n.reachable == false && tick % 3 == 0 { await loadOfflineSummaryAndIncidents(n) }
+    }
+
+    // MARK: Replication
+    /// Live nodes' copies of `nodeId`, freshest first choice.
+    func bestHolder(for nodeId: String) -> (node: NodeState, info: ReplicaInfo)? {
+        let hs = nodes.flatMap { h in h.replicas.map { Replication.Holder(holderId: h.id, reachable: h.reachable == true, info: $0) } }
+        guard let best = Replication.bestHolder(for: nodeId, among: hs), let node = nodes.first(where: { $0.id == best.holderId }) else { return nil }
+        return (node, best.info)
+    }
+
+    /// Pairs every reachable node with every other (token on the origin → peer entry on the holder). Idempotent and throttled.
+    func ensureReplication() async {
+        guard !pairBusy else { return }
+        pairBusy = true; defer { pairBusy = false }
+        let rn = nodes.map { n in
+            ReplNode(id: n.id, name: n.name, host: n.saved.host, port: n.saved.port,
+                     tailscaleIP: n.system?.tailscale?.selfIp ?? (Discovery.isTailscaleIP(n.saved.host) ? n.saved.host : nil),
+                     reachable: n.reachable == true && !n.unauthorized, peers: n.peers)
+        }
+        for link in Replication.missingLinks(rn) {
+            let key = "\(link.holderId)<-\(link.originId)"
+            if let t = lastPairAttempt[key], Date().timeIntervalSince(t) < 300 { continue }
+            lastPairAttempt[key] = Date()
+            guard let holder = nodes.first(where: { $0.id == link.holderId }), let origin = nodes.first(where: { $0.id == link.originId }),
+                  let on = rn.first(where: { $0.id == link.originId }) else { continue }
+            do {
+                let tok = try await origin.client.replicaToken(name: holder.name)
+                let list = try await holder.client.putPeer(nodeId: origin.id, name: origin.name, host: Replication.address(of: on), port: origin.saved.port, token: tok.token)
+                holder.peers = list
+            } catch { NSLog("replication pairing %@ failed: %@", key, error.localizedDescription) }
+        }
+    }
+
+    /// Mirrors every node's history onto this Mac (from the node itself, else from a live copy). Every 5 minutes per node.
+    func syncCaches(force: Bool = false) async {
+        guard !cacheBusy else { return }
+        cacheBusy = true; defer { cacheBusy = false }
+        for n in nodes {
+            if !force, let t = lastCacheSync[n.id], Date().timeIntervalSince(t) < 300 { continue }
+            if n.reachable == true && !n.unauthorized {
+                if await cache.sync(nodeId: n.id, nodeNameHint: n.name, client: n.client, viaHolder: false).ok { lastCacheSync[n.id] = Date() }
+                else { lastCacheSync[n.id] = Date().addingTimeInterval(-240) }      // retry in a minute
+            } else if let h = bestHolder(for: n.id) {
+                if await cache.sync(nodeId: n.id, nodeNameHint: n.name, client: h.node.client, viaHolder: true, holderName: h.node.name).ok { lastCacheSync[n.id] = Date() }
+            }
+        }
+        await refreshCacheBytes()
+    }
+
+    func refreshCacheBytes() async {
+        var total = 0
+        for n in nodes { total += await cache.info(n.id)?.bytes ?? 0 }
+        cacheBytes = total
+    }
+
+    func clearCache() { Task { for n in nodes { await cache.remove(n.id) }; lastCacheSync = [:]; await refreshCacheBytes() } }
+
+    /// Series for a node that cannot answer itself: the better of (a live node's copy, this Mac's cache).
+    private func offlineSeries(_ n: NodeState, ids: [String], from: Int, to: Int) async -> (map: [String: Series], source: HistorySource, targets: [Target])? {
+        let holder = bestHolder(for: n.id)
+        let local = await cache.info(n.id)
+        let useHolder = holder != nil && (local == nil || holder!.info.dataThrough >= local!.dataThrough)
+        if useHolder, let h = holder {
+            let want = ids.isEmpty ? h.info.targets.filter(\.enabled).map(\.id) : ids
+            if !want.isEmpty, let r = try? await h.node.client.replicaSeries(nodeId: n.id, targets: want, from: from, to: to, points: 500) {
+                return (Dictionary(uniqueKeysWithValues: r.series.map { ($0.target, $0) }), .replica(holder: h.node.name, syncedAt: h.info.syncedDate), h.info.targets)
+            }
+        }
+        if let l = local {
+            let want = ids.isEmpty ? l.targets.filter(\.enabled).map(\.id) : ids
+            if !want.isEmpty {
+                return (await cache.series(n.id, targets: want, from: from, to: to, points: 500), .cache(syncedAt: Date(timeIntervalSince1970: TimeInterval(l.syncedAt))), l.targets)
+            }
+        }
+        return nil
+    }
+
+    private func loadOfflineSummaryAndIncidents(_ n: NodeState) async {
+        let since = Int(Date().timeIntervalSince1970) - 30 * 86400
+        if let h = bestHolder(for: n.id) {
+            if let inc = try? await h.node.client.replicaIncidents(nodeId: n.id, since: since) { n.incidents = inc }
+            if let s = try? await h.node.client.replicaSummary(nodeId: n.id) {
+                n.summaries = Dictionary(uniqueKeysWithValues: s.summaries.map { ($0.target, $0.windows) }); return
+            }
+        }
+        if await cache.has(n.id) {
+            n.incidents = await cache.incidents(n.id, since: since)
+            n.summaries = await cache.summaries(n.id)
         }
     }
 
@@ -226,17 +355,28 @@ final class AppModel: ObservableObject {
 
     func fetchSeries(_ n: NodeState) {
         let ids = n.targets.map(\.id)
-        guard !ids.isEmpty, !seriesBusy.contains(n.id) else { return }
+        guard !seriesBusy.contains(n.id) else { return }
+        let offline = n.reachable == false
+        guard !ids.isEmpty || offline else { return }
         let to: Int, from: Int
         if let z = zoom { from = Int(z.lowerBound.timeIntervalSince1970); to = Int(z.upperBound.timeIntervalSince1970) }
         else { to = Int(Date().timeIntervalSince1970); from = to - range.seconds }
         seriesBusy.insert(n.id); lastSeriesFetch[n.id] = Date()
         Task {
             defer { seriesBusy.remove(n.id) }
-            if let r = try? await n.client.series(targets: ids, from: from, to: to, points: 500) {
-                var m: [String: Series] = [:]
-                for s in r.series { m[s.target] = s }
-                n.series = m
+            if !offline {
+                if let r = try? await n.client.series(targets: ids, from: from, to: to, points: 500) {
+                    var m: [String: Series] = [:]
+                    for s in r.series { m[s.target] = s }
+                    n.series = m
+                    if n.historySource != .node { n.historySource = .node }
+                }
+                return
+            }
+            // The node cannot answer: use a live node's copy, else this Mac's cache.
+            if let r = await offlineSeries(n, ids: ids, from: from, to: to) {
+                n.series = r.map; n.historySource = r.source
+                if n.config == nil { n.fallbackTargets = r.targets }
             }
         }
     }
