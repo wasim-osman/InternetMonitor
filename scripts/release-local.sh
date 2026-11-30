@@ -39,6 +39,8 @@ done
 
 OUT="$ROOT/dist/release"
 mkdir -p "$OUT"
+# drop installers from other versions so they are never uploaded with this release
+find "$OUT" -maxdepth 1 -name 'InternetMonitor_*' ! -name "InternetMonitor_${VERSION}_*" -delete
 T0=$(date +%s)
 step() { printf '\n\033[1;36m==> %s\033[0m  (+%ds)\n' "$1" $(( $(date +%s) - T0 )); }
 
@@ -84,7 +86,8 @@ if want windows; then
   for t in makensis clang-cl lld-link cargo-xwin; do command -v $t >/dev/null || { echo "missing tool: $t (brew install makensis llvm; cargo install cargo-xwin)" >&2; exit 1; }; done
   rustup target add x86_64-pc-windows-msvc >/dev/null 2>&1 || true
   ( cd desktop && npx tauri build --runner cargo-xwin --target x86_64-pc-windows-msvc --bundles nsis )
-  EXE=$(ls desktop/src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*-setup.exe | head -1)
+  # the bundle dir keeps older versions' installers, so pick this version's explicitly
+  EXE=$(ls desktop/src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*_${VERSION}_x64-setup.exe | head -1)
   cp "$EXE" "$OUT/InternetMonitor_${VERSION}_x64-setup.exe"
 fi
 

@@ -23,6 +23,6 @@ printf '#!/bin/sh\nexec "%s/AppRun" "$@"\n' "$EX" > "$PLUG"; chmod +x "$PLUG"
 
 npx tauri build --bundles appimage,deb
 B=$CARGO_TARGET_DIR/release/bundle
-cp "$(ls $B/appimage/*.AppImage | head -1)" "/out/InternetMonitor_${VER}_amd64.AppImage"
-cp "$(ls $B/deb/*.deb | head -1)" "/out/InternetMonitor_${VER}_amd64.deb"
+cp "$(ls $B/appimage/*_${VER}_*.AppImage | head -1)" "/out/InternetMonitor_${VER}_amd64.AppImage"
+cp "$(ls $B/deb/*_${VER}_*.deb | head -1)" "/out/InternetMonitor_${VER}_amd64.deb"
 chmod 755 /out/*.AppImage
