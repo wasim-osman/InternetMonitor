@@ -85,10 +85,6 @@ struct TargetChartRow: View {
                 }
             }
             if let thr = thresholdLine { RuleMark(y: .value("thr", thr)).foregroundStyle(Theme.amber.opacity(0.35)).lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3])) }
-            if let h = model.hoverDate, domain.contains(h) {
-                RuleMark(x: .value("hover", h)).foregroundStyle(Theme.text.opacity(0.5)).lineStyle(StrokeStyle(lineWidth: 1))
-                    .annotation(position: .top, alignment: .leading, spacing: 0, overflowResolution: .init(x: .fit(to: .chart), y: .disabled)) { tooltip(h) }
-            }
             if let a = dragStart, let b = dragEnd {
                 RectangleMark(xStart: .value("a", Swift.min(a, b)), xEnd: .value("b", Swift.max(a, b))).foregroundStyle(Theme.amber.opacity(0.18))
             }
@@ -109,11 +105,14 @@ struct TargetChartRow: View {
         }
         .chartOverlay { proxy in
             GeometryReader { geo in
+              ZStack(alignment: .topLeading) {
+                HoverLayer(hover: model.hover, proxy: proxy, geo: geo, domain: domain, pts: pts, step: step)
+                    .allowsHitTesting(false)
                 Rectangle().fill(.clear).contentShape(Rectangle())
                     .onContinuousHover { phase in
                         switch phase {
-                        case .active(let loc): if let d: Date = proxy.value(atX: loc.x - geo[proxy.plotFrame!].origin.x) { model.hoverDate = d }
-                        case .ended: model.hoverDate = nil
+                        case .active(let loc): if let d: Date = proxy.value(atX: loc.x - geo[proxy.plotFrame!].origin.x) { model.hover.date = d }
+                        case .ended: model.hover.date = nil
                         }
                     }
                     .gesture(DragGesture(minimumDistance: 6)
@@ -129,6 +128,7 @@ struct TargetChartRow: View {
                             if hi.timeIntervalSince(lo) >= 10 { model.zoom = lo...hi }
                         })
                     .onTapGesture(count: 2) { model.zoom = nil }
+              }
             }
         }
         .overlay {
@@ -141,18 +141,53 @@ struct TargetChartRow: View {
         let span = domain.upperBound.timeIntervalSince(domain.lowerBound)
         return span > 2 * 86400 ? .dateTime.month(.abbreviated).day() : (span > 3600 * 6 ? .dateTime.hour().minute() : .dateTime.hour().minute().second())
     }
+}
 
-    @ViewBuilder func tooltip(_ d: Date) -> some View {
-        if let p = nearest(d) {
-            VStack(alignment: .leading, spacing: 1) {
-                Text(p.date.formatted(date: .omitted, time: .standard)).foregroundStyle(Theme.dim)
-                if let a = p.avg { Text("avg \(Fmt.ms(a))  max \(Fmt.ms(p.max)) ms") } else { Text("no response").foregroundStyle(Theme.red) }
-                if let l = p.loss, l > 0 { Text("loss \(Fmt.pct(l))").foregroundStyle(Theme.red) }
+/// Shared crosshair position. Deliberately NOT part of AppModel's published state: publishing it there re-rendered every
+/// chart row (thousands of marks each) on every mouse move. Only HoverLayer observes this.
+@MainActor final class HoverState: ObservableObject {
+    @Published var date: Date?
+}
+
+/// Crosshair + tooltip drawn above the chart. Re-renders alone on mouse moves; the Chart marks underneath stay untouched.
+struct HoverLayer: View {
+    @ObservedObject var hover: HoverState
+    let proxy: ChartProxy
+    let geo: GeometryProxy
+    let domain: ClosedRange<Date>
+    let pts: [SeriesPoint]
+    let step: TimeInterval
+
+    var body: some View {
+        if let h = hover.date, domain.contains(h), let plot = proxy.plotFrame, let x = proxy.position(forX: h) {
+            let f = geo[plot]
+            let px = f.minX + x
+            ZStack(alignment: .topLeading) {
+                Rectangle().fill(Theme.text.opacity(0.5)).frame(width: 1, height: f.height).offset(x: px, y: f.minY)
+                if let p = nearest(h) {
+                    tooltip(p).fixedSize()
+                        .offset(x: Swift.min(px + 4, Swift.max(f.minX, f.maxX - 118)), y: f.minY)
+                }
             }
-            .font(Theme.mono(9)).padding(5).background(Theme.bg.opacity(0.95)).overlay(RoundedRectangle(cornerRadius: 2).stroke(Theme.line))
         }
     }
+
+    func tooltip(_ p: SeriesPoint) -> some View {
+        VStack(alignment: .leading, spacing: 1) {
+            Text(p.date.formatted(date: .omitted, time: .standard)).foregroundStyle(Theme.dim)
+            if let a = p.avg { Text("avg \(Fmt.ms(a))  max \(Fmt.ms(p.max)) ms") } else { Text("no response").foregroundStyle(Theme.red) }
+            if let l = p.loss, l > 0 { Text("loss \(Fmt.pct(l))").foregroundStyle(Theme.red) }
+        }
+        .font(Theme.mono(9)).padding(5).background(Theme.bg.opacity(0.95)).overlay(RoundedRectangle(cornerRadius: 2).stroke(Theme.line))
+    }
+
+    /// Binary search (points are time-ordered) instead of scanning every point on each mouse move.
     func nearest(_ d: Date) -> SeriesPoint? {
-        pts.min { abs($0.date.timeIntervalSince(d)) < abs($1.date.timeIntervalSince(d)) }.flatMap { abs($0.date.timeIntervalSince(d)) <= Swift.max(step * 2, 5) ? $0 : nil }
+        guard !pts.isEmpty else { return nil }
+        var lo = 0, hi = pts.count
+        while lo < hi { let m = (lo + hi) / 2; if pts[m].date < d { lo = m + 1 } else { hi = m } }
+        var best = pts[Swift.min(lo, pts.count - 1)]
+        if lo > 0, abs(pts[lo - 1].date.timeIntervalSince(d)) < abs(best.date.timeIntervalSince(d)) { best = pts[lo - 1] }
+        return abs(best.date.timeIntervalSince(d)) <= Swift.max(step * 2, 5) ? best : nil
     }
 }

@@ -59,7 +59,7 @@ final class AppModel: ObservableObject {
     @Published var route: Route = .overview
     @Published var range: TimeRange = .h1 { didSet { zoom = nil; refreshSeries(force: true) } }
     @Published var zoom: ClosedRange<Date>?  { didSet { refreshSeries(force: true) } }
-    @Published var hoverDate: Date?
+    let hover = HoverState()   // not @Published: see HoverState
     @Published var now = Date()
     @Published var showWizard = false
     @Published var wizardEditing = false
