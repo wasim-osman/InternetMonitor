@@ -40,11 +40,15 @@ public struct Target: Codable, Identifiable, Hashable, Sendable {
     public var enabled: Bool
     public var group: String
     public var nodeRef: String?
+    /// Per-target override of the degraded rule; nil = group default (node link 500 ms/120 s, service 400 ms/300 s, else global rules).
+    public var degradedLatencyMs: Int?
+    public var degradedForSec: Int?
 
     public init(id: String, name: String, kind: ProbeKind, host: String? = nil, port: Int? = nil, url: String? = nil,
-                resolver: String? = nil, intervalMs: Int? = nil, enabled: Bool = true, group: String = "custom", nodeRef: String? = nil) {
+                resolver: String? = nil, intervalMs: Int? = nil, enabled: Bool = true, group: String = "custom", nodeRef: String? = nil, degradedLatencyMs: Int? = nil, degradedForSec: Int? = nil) {
         self.id = id; self.name = name; self.kind = kind; self.host = host; self.port = port; self.url = url
         self.resolver = resolver; self.intervalMs = intervalMs; self.enabled = enabled; self.group = group; self.nodeRef = nodeRef
+        self.degradedLatencyMs = degradedLatencyMs; self.degradedForSec = degradedForSec
     }
 
     /// Identity of "what is being measured", independent of which node measures it. Used for matrix columns.
@@ -226,6 +230,6 @@ public struct PairCode: Codable, Sendable { public var code: String; public var 
 public enum AppInfo {
     public static let author = "Wasim Osman"
     /// Agent version bundled with this app build; nodes running an older one are offered an upgrade.
-    public static let bundledAgentVersion = "1.0.0"
+    public static let bundledAgentVersion = "1.1.0"
     public static let githubURL = "https://github.com/wasim-osman/InternetMonitor"
 }

@@ -285,8 +285,8 @@ final class WizardModel: ObservableObject {
                 var cfg = try await cl.config()
                 cfg.targets = rows.filter { grid.contains("\($0.id)@@\(ip)") }.map { r in
                     var t = r.template
-                    // keep existing probe interval overrides for targets that were already configured
-                    if let old = cfg.targets.first(where: { $0.id == t.id }) { t.intervalMs = old.intervalMs }
+                    // keep existing probe interval and degraded-threshold overrides for targets that were already configured
+                    if let old = cfg.targets.first(where: { $0.id == t.id }) { t.intervalMs = old.intervalMs; t.degradedLatencyMs = old.degradedLatencyMs; t.degradedForSec = old.degradedForSec }
                     return t
                 }
                 _ = try await cl.putConfig(cfg)

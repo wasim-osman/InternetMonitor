@@ -48,6 +48,38 @@ type Target struct {
 	Enabled    *bool   `json:"enabled"` // absent/null == true
 	Group      string  `json:"group"`
 	NodeRef    *string `json:"nodeRef"`
+	// Optional per-target overrides of rules.degradedLatencyMs / degradedForSec.
+	// null/absent = group default (see EffectiveDegraded). 0 ms disables the latency rule for the target.
+	DegradedLatencyMs *int `json:"degradedLatencyMs"`
+	DegradedForSec    *int `json:"degradedForSec"`
+}
+
+// EffectiveDegraded returns the latency threshold (ms, 0 = off) and sustain window (s) for a target.
+// Precedence: per-target override > group default > global rules. Group defaults exist because one
+// global 150 ms rule is wrong for long-haul node links (~300 ms) and for HTTP time-to-first-byte probes
+// of cloud services, which jitter widely around 100-300 ms.
+func (c *Config) EffectiveDegraded(t *Target) (ms, sec int) {
+	ms, sec = c.Rules.DegradedLatencyMs, c.Rules.DegradedForSec
+	switch {
+	case t.Group == "node" && t.Kind != KindHTTP:
+		ms, sec = maxInt(ms, 500), maxInt(sec, 120)
+	case t.Group == "service":
+		ms, sec = maxInt(ms, 400), maxInt(sec, 300)
+	}
+	if t.DegradedLatencyMs != nil {
+		ms = *t.DegradedLatencyMs
+	}
+	if t.DegradedForSec != nil {
+		sec = *t.DegradedForSec
+	}
+	return
+}
+
+func maxInt(a, b int) int {
+	if a > b {
+		return a
+	}
+	return b
 }
 
 // IsEnabled treats null/absent as enabled.
@@ -292,6 +324,9 @@ func (c *Config) Validate() error {
 		}
 		if t.Enabled == nil {
 			t.Enabled = boolPtr(true)
+		}
+		if (t.DegradedLatencyMs != nil && *t.DegradedLatencyMs < 0) || (t.DegradedForSec != nil && (*t.DegradedForSec < 0 || *t.DegradedForSec > 86400)) {
+			return verr("target %q: degradedLatencyMs/degradedForSec must be >= 0 (forSec <= 86400)", t.ID)
 		}
 	}
 	r := &c.Rules

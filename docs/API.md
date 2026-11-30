@@ -55,8 +55,12 @@ PUT replaces the whole document, validates, persists atomically, applies live (n
 `Target`:
 ```json
 {"id":"t-abc123","name":"Pi B","kind":"icmp","host":"100.100.0.2","port":null,"url":null,"resolver":null,
- "intervalMs":null,"enabled":true,"group":"node","nodeRef":"<nodeId of the node being pinged, or null>"}
+ "intervalMs":null,"enabled":true,"group":"node","nodeRef":"<nodeId of the node being pinged, or null>",
+ "degradedLatencyMs":null,"degradedForSec":null}
 ```
+* `degradedLatencyMs` / `degradedForSec` (optional, null = automatic): per-target override of `rules.degradedLatencyMs` / `degradedForSec`. `0` ms turns the latency rule off for that target.
+  When null the agent uses a group default, because one global threshold is wrong for long-haul node links and for HTTP time-to-first-byte probes of cloud services:
+  group `node` (non-HTTP) → at least **500 ms for 120 s**; group `service` → at least **400 ms for 300 s**; everything else → the global `rules`. A larger global rule always wins over the group default.
 * `kind`: `icmp` | `tcp` (host+port) | `http` (url; success = any response received, timing = time to first byte; status code recorded in `lastError` if >=500) | `dns` (host = name to resolve; optional `resolver` "ip" or "ip:port", default system resolver).
 * `group`: free text used by the UI: `node`, `baseline`, `custom`.
 * `host` may be the special value **`@gateway`**: resolved each cycle to the default-route gateway.

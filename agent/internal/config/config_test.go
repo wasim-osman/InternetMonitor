@@ -125,3 +125,37 @@ func TestSaveAtomic0600(t *testing.T) {
 		t.Fatalf("roundtrip failed: %v %v %+v", ok, err, g)
 	}
 }
+
+func TestEffectiveDegraded(t *testing.T) {
+	c := Default("pi")
+	ip := func(v int) *int { return &v }
+	cases := []struct {
+		name          string
+		t             Target
+		wantMs, wantS int
+	}{
+		{"baseline uses global", Target{Group: "baseline", Kind: KindICMP}, 150, 60},
+		{"custom uses global", Target{Group: "custom", Kind: KindICMP}, 150, 60},
+		{"node link relaxed", Target{Group: "node", Kind: KindICMP}, 500, 120},
+		{"service relaxed", Target{Group: "service", Kind: KindHTTP}, 400, 300},
+		{"override wins", Target{Group: "service", Kind: KindHTTP, DegradedLatencyMs: ip(900), DegradedForSec: ip(10)}, 900, 10},
+		{"override 0 disables", Target{Group: "node", Kind: KindICMP, DegradedLatencyMs: ip(0)}, 0, 120},
+	}
+	for _, tc := range cases {
+		ms, s := c.EffectiveDegraded(&tc.t)
+		if ms != tc.wantMs || s != tc.wantS {
+			t.Errorf("%s: got %d/%d want %d/%d", tc.name, ms, s, tc.wantMs, tc.wantS)
+		}
+	}
+	// a stricter global rule is never loosened below the group default's floor only upward
+	c.Rules.DegradedLatencyMs = 800
+	if ms, _ := c.EffectiveDegraded(&Target{Group: "service", Kind: KindHTTP}); ms != 800 {
+		t.Errorf("global above group default must win, got %d", ms)
+	}
+	bad := Default("pi")
+	neg := -1
+	bad.Targets = []Target{{ID: "x", Kind: KindICMP, Host: "1.1.1.1", DegradedLatencyMs: &neg}}
+	if bad.Validate() == nil {
+		t.Error("negative override must be rejected")
+	}
+}

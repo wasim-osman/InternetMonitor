@@ -197,7 +197,7 @@ struct ControlTab: View {
         Panel("Alert rules") {
             Grid(alignment: .leading, horizontalSpacing: 20, verticalSpacing: 10) {
                 GridRow { label("Down after N failures"); intField(b.rules.downAfterFailures) }
-                GridRow { label("Degraded above (ms)"); intField(b.rules.degradedLatencyMs) }
+                GridRow { label("Degraded above (ms) — baseline & custom"); intField(b.rules.degradedLatencyMs) }
                 GridRow { label("…for at least (s)"); intField(b.rules.degradedForSec) }
                 GridRow { label("Webhook URL"); TextField("https://hooks.slack.com/…  (optional)", text: b.rules.webhookUrl).textFieldStyle(.industrial).frame(width: 420) }
             }
@@ -221,10 +221,22 @@ struct ControlTab: View {
                         Text("every").font(Theme.mono(9)).foregroundStyle(Theme.faint)
                         TextField("default", value: $t.intervalMs, format: .number).textFieldStyle(.industrial).frame(width: 80)
                         Text("ms").font(Theme.mono(9)).foregroundStyle(Theme.faint)
+                        Text("slow above").font(Theme.mono(9)).foregroundStyle(Theme.faint)
+                        TextField(Self.defaultSlow(t, node.config?.rules ?? Rules()), value: $t.degradedLatencyMs, format: .number).textFieldStyle(.industrial).frame(width: 70)
+                            .help("Latency that counts as degraded for this target. Blank = automatic default. 0 turns the latency rule off.")
+                        Text("ms").font(Theme.mono(9)).foregroundStyle(Theme.faint)
                     }.padding(.vertical, 5)
                 }
             }
         }
+    }
+
+    /// Placeholder text showing the automatic threshold the agent applies when no override is set
+    /// (mirrors config.EffectiveDegraded in the agent).
+    static func defaultSlow(_ t: Target, _ r: Rules) -> String {
+        if t.group == "node" && t.kind != .http { return String(max(r.degradedLatencyMs, 500)) }
+        if t.group == "service" { return String(max(r.degradedLatencyMs, 400)) }
+        return String(r.degradedLatencyMs)
     }
 
     var clientsPanel: some View {

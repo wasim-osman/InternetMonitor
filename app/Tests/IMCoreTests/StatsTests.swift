@@ -61,3 +61,15 @@ import Testing
     try Data("abc".utf8).write(to: u)
     #expect(try UpdateCheck.sha256(of: u) == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
 }
+
+@Test func targetDegradedOverridesRoundTrip() throws {
+    // older agents / saved configs have no override keys: must decode as nil and re-encode without them
+    let old = #"{"id":"t","name":"T","kind":"icmp","host":"1.1.1.1","enabled":true,"group":"custom"}"#
+    let t0 = try JSONDecoder().decode(Target.self, from: Data(old.utf8))
+    #expect(t0.degradedLatencyMs == nil && t0.degradedForSec == nil)
+    var t1 = t0; t1.degradedLatencyMs = 500; t1.degradedForSec = 120
+    let back = try JSONDecoder().decode(Target.self, from: JSONEncoder().encode(t1))
+    #expect(back.degradedLatencyMs == 500 && back.degradedForSec == 120)
+    let json = String(decoding: try JSONEncoder().encode(t0), as: UTF8.self)
+    #expect(!json.contains("degraded"))
+}

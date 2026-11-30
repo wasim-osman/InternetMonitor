@@ -113,7 +113,12 @@ export function targetsFor(rows: TargetRow[], grid: Set<string>, ip: string, old
   const picked = rows.filter((r) => grid.has(cellKey(r.id, ip))).map((r) => {
     const t = { ...r.template };
     const prev = old.find((o) => o.id === t.id);
-    if (prev) t.intervalMs = prev.intervalMs; // keep existing per-target interval overrides
+    if (prev) {
+      // keep existing per-target interval and degraded-threshold overrides
+      t.intervalMs = prev.intervalMs;
+      t.degradedLatencyMs = prev.degradedLatencyMs;
+      t.degradedForSec = prev.degradedForSec;
+    }
     return t;
   });
   return [...picked, ...old.filter((t) => t.id.startsWith(SVC_PREFIX) && !picked.some((p) => p.id === t.id))];

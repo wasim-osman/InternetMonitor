@@ -204,3 +204,41 @@ func TestIsTailscaleIP(t *testing.T) {
 		}
 	}
 }
+
+// A service-group target that jitters around 150-300 ms (normal for cloud HTTP probes) must not raise
+// "degraded" under the 400 ms / 300 s group default, while the plain target in the same config does.
+func TestGroupDefaultSuppressesJitter(t *testing.T) {
+	c := config.Default("pi")
+	c.Targets = []config.Target{
+		{ID: "svc", Name: "S", Kind: config.KindHTTP, URL: strp("http://x.invalid"), Group: "service"},
+		{ID: "a", Name: "A", Kind: config.KindICMP, Host: "1.1.1.1"},
+	}
+	c.Rules = config.Rules{DownAfterFailures: 3, DegradedLatencyMs: 150, DegradedForSec: 10}
+	if err := c.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Unix(1700000000, 0)
+	e := New(c, blockProber{}, store.New(t.TempDir()), store.NewIncidentLog(t.TempDir()))
+	e.SetClock(func() time.Time { return now })
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	e.Start(ctx)
+	for i := 0; i < 60; i++ { // 2 minutes of 300 ms
+		r := probe.Result{OK: true, RttMs: 300}
+		e.Record("svc", 0, now, r)
+		e.Record("a", 0, now, r)
+		now = now.Add(2 * time.Second)
+	}
+	var svc, plain int
+	for _, inc := range e.Incidents(0, 50) {
+		switch inc.TargetID {
+		case "svc":
+			svc++
+		case "a":
+			plain++
+		}
+	}
+	if svc != 0 || plain != 1 {
+		t.Fatalf("service degraded incidents=%d (want 0), plain=%d (want 1)", svc, plain)
+	}
+}

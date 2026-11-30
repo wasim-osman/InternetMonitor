@@ -316,7 +316,8 @@ func (e *Engine) Record(id string, gen uint64, start time.Time, res probe.Result
 			evs = append(evs, e.closeLocked(ts, &ts.down, tSec))
 		}
 		ts.consecFails = 0
-		thr := float64(rules.DegradedLatencyMs)
+		dMs, dSec := e.cfg.EffectiveDegraded(&ts.def)
+		thr := float64(dMs)
 		if thr > 0 && res.RttMs > thr {
 			if ts.highSinceMs == 0 {
 				ts.highSinceMs = tMs
@@ -325,11 +326,11 @@ func (e *Engine) Record(id string, gen uint64, start time.Time, res probe.Result
 			if res.RttMs > ts.peak {
 				ts.peak = res.RttMs
 			}
-			if ts.degraded == nil && tMs-ts.highSinceMs >= int64(rules.DegradedForSec)*1000 {
+			if ts.degraded == nil && tMs-ts.highSinceMs >= int64(dSec)*1000 {
 				inc := &store.Incident{
 					ID: e.newIncIDLocked(), TargetID: id, TargetName: ts.def.Name, Kind: "degraded",
 					StartedAt: ts.highSinceMs / 1000,
-					Detail:    fmt.Sprintf("latency above %d ms for %d s", rules.DegradedLatencyMs, rules.DegradedForSec),
+					Detail:    fmt.Sprintf("latency above %d ms for %d s", dMs, dSec),
 					PeakMs:    stats.F(ts.peak),
 				}
 				ts.degraded = inc

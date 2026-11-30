@@ -46,6 +46,9 @@ export function controlTab(n: NodeState): SubView {
         <span class="mono10 faint ell grow">${esc(endpointLabel(t))}</span>
         <span class="mono9 faint">every</span>
         <input class="field" style="width:80px" placeholder="default" data-k="ti-${i}" data-in="num-opt" data-path="targets.${i}.intervalMs" value="${t.intervalMs ?? ""}">
+        <span class="mono9 faint">ms</span>
+        <span class="mono9 faint">slow above</span>
+        <input class="field" style="width:70px" title="Latency that counts as degraded for this target. Blank = automatic default; 0 turns the latency rule off." placeholder="${defaultSlow(t, cfg?.rules ?? { degradedLatencyMs: 150 })}" data-k="td-${i}" data-in="num-opt" data-path="targets.${i}.degradedLatencyMs" value="${t.degradedLatencyMs ?? ""}">
         <span class="mono9 faint">ms</span></div>`).join("");
     const save = `${msg ? `<span class="mono10" style="color:${msgOk ? C.green : C.red}">${esc(msg)}</span>` : ""}<button class="btn primary" data-act="save" ${dirty() ? "" : "disabled"}>SAVE &amp; APPLY</button>`;
     return [
@@ -59,7 +62,7 @@ export function controlTab(n: NodeState): SubView {
       ]), save),
       panel("Alert rules", grid([
         ["Down after N failures", intField("rules.downAfterFailures")],
-        ["Degraded above (ms)", intField("rules.degradedLatencyMs")],
+        ["Degraded above (ms) — baseline & custom", intField("rules.degradedLatencyMs")],
         ["…for at least (s)", intField("rules.degradedForSec")],
         ["Webhook URL", textField("rules.webhookUrl", 420, "https://hooks.slack.com/…  (optional)")],
       ])),
@@ -151,4 +154,11 @@ export function controlTab(n: NodeState): SubView {
   });
 
   return { el, update, handlers };
+}
+
+/** Automatic threshold the agent applies when a target has no override (mirrors config.EffectiveDegraded). */
+function defaultSlow(t: { group: string; kind: string }, rules: { degradedLatencyMs: number }): number {
+  if (t.group === "node" && t.kind !== "http") return Math.max(rules.degradedLatencyMs, 500);
+  if (t.group === "service") return Math.max(rules.degradedLatencyMs, 400);
+  return rules.degradedLatencyMs;
 }

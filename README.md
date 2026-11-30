@@ -15,7 +15,7 @@ them, pairs with them, controls them and graphs everything.
 * **Services page** – watch 45+ popular services (Microsoft Azure/365, Google Cloud/Workspace, AWS, Oracle Cloud, Atlassian, Anthropic, OpenAI,
   GitHub, Slack, Zoom, Stripe, TD, BMO, RBC, Scotiabank…): official status feeds plus reachability measured from the nodes you choose
   (or the desktop), with desktop notifications when a service goes down or recovers. Add your own services too.
-* Packet loss, jitter, p95, uptime/SLA, incidents timeline, alerts (notifications, webhook), traceroute, speed tests,
+* Packet loss, jitter, p95, uptime/SLA, incidents timeline, alerts (notifications, webhook; per-target "slow above" thresholds with sensible defaults for long-haul links and cloud services), traceroute, speed tests,
   Tailscale direct/relay detection, CSV/PNG/PDF export, menu-bar / tray status, automatic updates.
 
 ## Downloads

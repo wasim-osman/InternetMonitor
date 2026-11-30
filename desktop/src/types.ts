@@ -29,6 +29,9 @@ export interface Target {
   enabled: boolean;
   group: string;
   nodeRef?: string | null;
+  /** Per-target override of the degraded rule; null/absent = group default (node link 500 ms/120 s, service 400 ms/300 s, else global rules). */
+  degradedLatencyMs?: number | null;
+  degradedForSec?: number | null;
 }
 
 export interface Rules {
