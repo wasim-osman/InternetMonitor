@@ -1,0 +1,7 @@
+#!/bin/sh
+# rustc invokes the MSVC linker as `lld-link -flavor link ...`; Rust's own gcc-ld/lld-link wrapper then adds a second
+# `-flavor link`, which rust-lld rejects. This shim forwards to the real rust-lld exactly once.
+[ "$1" = "-flavor" ] && shift 2
+SYSROOT="$(rustc --print sysroot)"
+HOST="$(rustc -vV | sed -n 's/^host: //p')"
+exec "$SYSROOT/lib/rustlib/$HOST/bin/rust-lld" -flavor link "$@"

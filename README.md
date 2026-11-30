@@ -81,9 +81,25 @@ Services without a public feed, such as the banks, are watched by reachability o
 
 ## Releases & auto-update
 
-Pushing a tag `vX.Y.Z` runs `.github/workflows/release.yml`, which builds every artifact and publishes the release.
 With **Settings → Automatic updates** on, the apps check this repository's latest release, verify the download against
 `SHA256SUMS`, and install it. Agents can be upgraded from the app's node *Control* page.
+
+### Building a release on your own Mac (about 7 minutes)
+
+```bash
+# bump the version everywhere first (desktop/package.json, desktop/src-tauri/{tauri.conf.json,Cargo.toml}, build-app.sh,
+# agent/Makefile + agent/cmd/imonitord/main.go + AppInfo.bundledAgentVersion if the agent changed), then:
+scripts/release-local.sh                 # tests + all artifacts + SHA256SUMS into dist/release/
+git tag vX.Y.Z && git push origin vX.Y.Z # the tag the release hangs off
+scripts/release-local.sh --only none --publish   # uploads the already-built dist/release/ to the release
+```
+
+Options: `--only agents,mac,windows,linux`, `--skip-tests`, `--version X.Y.Z`. The script refuses to run if the version numbers disagree.
+It builds the agents (Go cross-compile), the universal Mac app, the Windows installer (cross-compiled with `cargo-xwin` + NSIS) and
+the Linux AppImage/`.deb` (a throwaway `linux/amd64` container in a dedicated Colima VM that is started and stopped for the build;
+your default Docker/Colima setup is untouched). One-time setup: Rust (`rustup`), `cargo install cargo-xwin`, `brew install llvm`,
+NSIS from a Homebrew in the default `/opt/homebrew` prefix (`/opt/homebrew/bin/brew install makensis`), and `colima` + `docker`.
+Pushing a tag also still runs `.github/workflows/release.yml`, which builds the same artifacts on GitHub as a fallback.
 
 ## License
 
