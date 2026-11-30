@@ -1,8 +1,8 @@
 name: Release
-# Push a tag like v1.0.1 to publish: agents for every OS, the macOS app (Apple silicon + Intel),
-# and the Windows/Linux desktop app. The apps' auto-updater reads this release.
+# FALLBACK ONLY. Releases are built on the maintainer's Mac (scripts/release-local.sh), so pushing a tag no longer
+# triggers this. Run it by hand (Actions > Release > Run workflow) if the local pipeline is unavailable:
+# agents for every OS, the macOS app (Apple silicon + Intel), and the Windows/Linux desktop app.
 on:
-  push: { tags: ['v*'] }
   workflow_dispatch:
 permissions:
   contents: write
