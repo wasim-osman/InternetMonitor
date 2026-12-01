@@ -111,7 +111,7 @@ struct TargetChartRow: View {
                 Rectangle().fill(.clear).contentShape(Rectangle())
                     .onContinuousHover { phase in
                         switch phase {
-                        case .active(let loc): if let d: Date = proxy.value(atX: loc.x - geo[proxy.plotFrame!].origin.x) { model.hover.date = d }
+                        case .active(let loc): if let d: Date = proxy.value(atX: loc.x - geo[proxy.plotFrame!].origin.x) { model.hover.set(d) }
                         case .ended: model.hover.date = nil
                         }
                     }
@@ -147,6 +147,8 @@ struct TargetChartRow: View {
 /// chart row (thousands of marks each) on every mouse move. Only HoverLayer observes this.
 @MainActor final class HoverState: ObservableObject {
     @Published var date: Date?
+    /// Moves that land on the same instant (sub-pixel jitter, duplicate events) don't trigger a redraw.
+    func set(_ d: Date) { if let c = date, abs(c.timeIntervalSince(d)) < 0.05 { return }; date = d }
 }
 
 /// Crosshair + tooltip drawn above the chart. Re-renders alone on mouse moves; the Chart marks underneath stay untouched.
@@ -158,27 +160,37 @@ struct HoverLayer: View {
     let pts: [SeriesPoint]
     let step: TimeInterval
 
-    var body: some View {
-        if let h = hover.date, domain.contains(h), let plot = proxy.plotFrame, let x = proxy.position(forX: h) {
-            let f = geo[plot]
-            let px = f.minX + x
-            ZStack(alignment: .topLeading) {
-                Rectangle().fill(Theme.text.opacity(0.5)).frame(width: 1, height: f.height).offset(x: px, y: f.minY)
-                if let p = nearest(h) {
-                    tooltip(p).fixedSize()
-                        .offset(x: Swift.min(px + 4, Swift.max(f.minX, f.maxX - 118)), y: f.minY)
-                }
-            }
-        }
-    }
+    /// One shared formatter: `Date.formatted(...)` builds a new FormatStyle on every call, which dominated the cost of a mouse move.
+    private static let timeFmt: DateFormatter = {
+        let f = DateFormatter(); f.timeStyle = .medium; f.dateStyle = .none; return f
+    }()
 
-    func tooltip(_ p: SeriesPoint) -> some View {
-        VStack(alignment: .leading, spacing: 1) {
-            Text(p.date.formatted(date: .omitted, time: .standard)).foregroundStyle(Theme.dim)
-            if let a = p.avg { Text("avg \(Fmt.ms(a))  max \(Fmt.ms(p.max)) ms") } else { Text("no response").foregroundStyle(Theme.red) }
-            if let l = p.loss, l > 0 { Text("loss \(Fmt.pct(l))").foregroundStyle(Theme.red) }
+    /// Drawn in a single Canvas pass (no per-move view diffing/layout of a ZStack + Texts + overlays).
+    var body: some View {
+        let h = hover.date
+        let plot = proxy.plotFrame.map { geo[$0] }
+        let px = h.flatMap { proxy.position(forX: $0) }
+        let p = h.flatMap { domain.contains($0) ? nearest($0) : nil }
+        Canvas { ctx, _ in
+            guard let h, domain.contains(h), let f = plot, let px else { return }
+            let x = (f.minX + px).rounded() + 0.5
+            ctx.fill(Path(CGRect(x: x - 0.5, y: f.minY, width: 1, height: f.height)), with: .color(Theme.text.opacity(0.5)))
+            guard let p else { return }
+            var lines: [Text] = [Text(Self.timeFmt.string(from: p.date)).foregroundColor(Theme.dim)]
+            if let a = p.avg { lines.append(Text("avg \(Fmt.ms(a))  max \(Fmt.ms(p.max)) ms").foregroundColor(Theme.text)) }
+            else { lines.append(Text("no response").foregroundColor(Theme.red)) }
+            if let l = p.loss, l > 0 { lines.append(Text("loss \(Fmt.pct(l))").foregroundColor(Theme.red)) }
+            let resolved = lines.map { ctx.resolve($0.font(Theme.mono(9))) }
+            let sizes = resolved.map { $0.measure(in: CGSize(width: 400, height: 40)) }
+            let w = (sizes.map(\.width).max() ?? 0) + 10, hgt = sizes.reduce(0) { $0 + $1.height } + 1.0 * Double(lines.count - 1) + 10
+            let ox = Swift.min(x + 4, Swift.max(f.minX, f.maxX - w)), oy = f.minY
+            let box = CGRect(x: ox, y: oy, width: w, height: hgt)
+            ctx.fill(Path(box), with: .color(Theme.bg.opacity(0.95)))
+            ctx.stroke(Path(box), with: .color(Theme.line), lineWidth: 1)
+            var y = oy + 5
+            for (r, sz) in zip(resolved, sizes) { ctx.draw(r, at: CGPoint(x: ox + 5, y: y), anchor: .topLeading); y += sz.height + 1 }
         }
-        .font(Theme.mono(9)).padding(5).background(Theme.bg.opacity(0.95)).overlay(RoundedRectangle(cornerRadius: 2).stroke(Theme.line))
+        .transaction { $0.animation = nil }
     }
 
     /// Binary search (points are time-ordered) instead of scanning every point on each mouse move.
